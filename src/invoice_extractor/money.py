@@ -1,15 +1,38 @@
 import re
+from decimal import Decimal
 
-THOUSANDS = re.compile(r"-?\d{1,3}([.,]\d{3})*")
-PLAIN = re.compile(r"-?\d+")
+# Optional "Rp" (with or without a dot), optional spaces, optional leading "*"
+PREFIX = re.compile(r"^(?:Rp\.?\s*)?\*?")
+
+AMOUNT = re.compile(
+    r"(?P<sign>-)?"
+    # either: digits grouped in threes by ONE separator style...
+    r"(?P<whole>\d{1,3}(?:(?P<sep>[.,])\d{3})(?:(?P=sep)\d{3})*"
+    # ...or plain digits with no grouping
+    r"|\d+)"
+    # optional decimal part: a separator followed by exactly 2 digits
+    r"(?:(?P<dec>[.,])(?P<cents>\d{2}))?"
+)
 
 
-def parse_amount(raw: str) -> int:
-    text = raw.strip()
-    if text.startswith("Rp"):
-        text = text[2:].strip()   
+def parse_amount(raw: str) -> Decimal:
+    text = PREFIX.sub("", raw.strip()).strip()
 
-    if not (THOUSANDS.fullmatch(text) or PLAIN.fullmatch(text)):
+    if text == "-":                                    # a dash means "none" on a receipt
+        return Decimal(0)
+    negative = text.startswith("(") and text.endswith(")")
+    if negative:                                       # accounting brackets mean negative
+        text = text[1:-1].strip()
+
+    m = AMOUNT.fullmatch(text)
+    if not m:
         raise ValueError(f"Invalid amount: {raw!r}")
-
-    return int(text.replace(".", "").replace(",", ""))
+    if m["sep"] and m["dec"] and m["sep"] == m["dec"]:
+        raise ValueError(f"Ambiguous separators: {raw!r}")
+    
+    whole = Decimal(m["whole"].replace(".", "").replace(",", ""))
+    cents = Decimal(m["cents"]) / 100 if m["cents"] else Decimal(0)
+    value = whole + cents
+    if m["sign"]:
+        value = -value
+    return -value if negative else value

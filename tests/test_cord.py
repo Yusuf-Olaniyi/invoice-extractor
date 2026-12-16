@@ -48,13 +48,11 @@ def test_addon_is_flattened():
 
 
 def test_unparseable_label_becomes_none_and_is_reported():
-    gt = {"menu": {"nm": "TEA", "price": "5,000"}, "sub_total": {"discount_price": "(0)"}}
+    gt = {"menu": {"nm": "TEA", "price": "5,000"}, "sub_total": {"tax_price": ["6,818", "0"]}}
     receipt, issues = receipt_from_cord(gt)
-    assert receipt.discount is None
-    assert len(issues) == 1 and "discount" in issues[0]
-
-
+    assert receipt.tax is None
+    assert len(issues) == 1 and "tax" in issues[0]
+    
 def test_quantity_with_x_suffix():
     receipt, _ = receipt_from_cord({"menu": {"nm": "TEA", "cnt": "1X", "price": "5,000"}})
     assert receipt.items[0].quantity == 1
-    
