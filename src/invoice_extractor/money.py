@@ -36,3 +36,13 @@ def parse_amount(raw: str) -> Decimal:
     if m["sign"]:
         value = -value
     return -value if negative else value
+
+def parse_or_report(field: str, raw, issues: list[str]) -> Decimal | None:
+    """Parse an amount; on failure, record an issue and return None instead of raising."""
+    if raw is None:
+        return None
+    try:
+        return parse_amount(str(raw))
+    except ValueError:
+        issues.append(f"{field}: could not parse {raw!r}")
+        return None
