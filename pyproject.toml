@@ -12,6 +12,7 @@ dependencies = [
     "datasets>=5.2.0",
     "pillow>=13.0.0",
     "pydantic>=2.14.4",
+    "pytesseract>=0.3.13",
     "python-dotenv>=1.2.4",
 ]
 
