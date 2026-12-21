@@ -1,6 +1,8 @@
 # invoice-extractor
 
-Extracts structured data (line items, subtotal, tax, service, discount, total) from receipt images, with validation and human review for anything doubtful.
+Extracts structured data (line items, subtotal, tax, service, discount, total) from receipt images, and decides for each receipt whether its total can be trusted automatically or needs human review.
+
+**Live demo:** https://invoice-extractor-8h8k.onrender.com (opens the interactive API docs; upload a receipt image to `POST /extract`). It runs on Render's free tier, so the first request after 15 minutes idle takes up to about a minute while the service wakes up.
 
 ## Results (CORD test split, 95 receipts with a labelled total)
 
@@ -14,12 +16,64 @@ The LLM doubled correct totals over the baseline and reached 34 of the 42 totals
 
 **The main bottleneck is OCR, not extraction:** for 53 of 95 receipts the correct total never appears in the OCR text, so no extraction method working on that text can recover it.
 
+## Routing: auto-accept or human review
+
+A total is auto-accepted only if it is copied verbatim from the OCR text (grounding) and matches the receipt's own arithmetic within 1 rupiah: item sum, subtotal, or subtotal + tax + service − discount. Everything else goes to human review, with the reasons listed.
+
+| | Receipts |
+|---|---|
+| Auto-accepted | 12 of 95, all correct |
+| Correct LLM answers sent to review | 22 |
+| Sent to review | 83 |
+
+The arithmetic check passes 90 of 95 receipts when run on the gold labels. The 5 failures are shops rounding totals to the nearest 500 or 1,000, a tax missing from the labels, and receipts with too little information to check. A looser rule would rescue some of these but risks accepting wrong totals; it was left strict because a false alarm costs a few seconds of review, while a wrong accepted total costs money.
+
+With 12 auto-accepted receipts and no errors, the true error rate is not yet well measured (by the rule of three, it could plausibly be up to about 25%).
+
+The evaluation script and the API call the same `route()` function, so the measured routing is the deployed routing.
+
 ## How it works
 
 1. **OCR:** Tesseract with `--psm 6` turns the receipt image into text.
 2. **Extraction:** the LLM returns fields through a strict JSON schema, copying amounts as raw text.
 3. **Conversion:** a tested parser turns each amount string into `Decimal`. The LLM decides *which* number is the total; deterministic code decides *what number* the text means.
-4. **Grounding check:** every amount the LLM returns must appear verbatim in the OCR text; if not, the receipt is flagged for review.
+4. **Grounding check:** every amount the LLM returns must appear verbatim in the OCR text.
+5. **Arithmetic check and routing:** the total must agree with the receipt's other numbers; otherwise the receipt goes to review with the reasons.
+
+## API
+
+`POST /extract` takes a receipt image (multipart upload, up to 5 MB) and returns the decision, the reasons, the extracted receipt and any issues found:
+
+```json
+{
+  "decision": "review",
+  "reasons": ["total does not match the receipt's own arithmetic"],
+  "receipt": {
+    "items": [
+      {"name": "NETS", "quantity": 1, "price": "24000", "is_addon": false},
+      {"name": "CNUT SELEY Ly", "quantity": 1, "price": "4000", "is_addon": false}
+    ],
+    "subtotal": "28000",
+    "tax": null,
+    "service": null,
+    "discount": null,
+    "total": "26000"
+  },
+  "issues": []
+}
+```
+
+Here OCR misread the total as 26,000; the items and subtotal add up to 28,000, so the receipt is sent to review instead of being trusted. Amounts are returned as strings so that no precision is lost when the JSON is read.
+
+| Status | Meaning |
+|---|---|
+| 200 | Extracted; see `decision` |
+| 413 | Image larger than 5 MB |
+| 422 | The upload is not a readable image |
+| 502 | The LLM returned unusable output or rejected the request |
+| 503 | The LLM provider is rate-limiting; try again later |
+
+`GET /health` returns `{"status": "ok"}`.
 
 ## Data
 
@@ -50,40 +104,46 @@ Tesseract settings compared on the ceiling metric (receipts where the labelled t
 
 Grayscale and upscaling both reduced the ceiling. Differences of a few receipts are small at this sample size.
 
-## Routing: auto-accept or human review
-
-A total is auto-accepted only if it is copied verbatim from the OCR text (grounding) and matches the receipt's own arithmetic within 1 rupiah: item sum, subtotal, or subtotal + tax + service − discount. Everything else goes to human review.
-
-| | Receipts |
-|---|---|
-| Auto-accepted | 12 of 95, all correct |
-| Correct LLM answers sent to review | 22 |
-| Sent to review | 83 |
-
-The arithmetic check passes 90 of 95 receipts when run on the gold labels. The 5 failures are shops rounding totals to the nearest 500 or 1,000, a tax missing from the labels, and receipts with too little information to check. A looser rule would rescue some of these but risks accepting wrong totals; it was left strict because a false alarm costs a few seconds of review, while a wrong accepted total costs money.
-
-With 12 auto-accepted receipts and no errors, the true error rate is not yet well measured (by the rule of three, it could plausibly be up to about 25%).
-
 ## Running it
 
 Requires Python 3.15, [uv](https://docs.astral.sh/uv/), Tesseract on your PATH, and a Groq API key in `.env` (see `.env.example`).
 
 ```bash
 uv sync
-uv run pytest                              # 39 tests, no API calls
+uv run pytest                              # 52 tests; no Tesseract or API calls needed
 uv run python scripts/ocr_variants.py      # OCR all receipts (cached in data/)
 uv run python scripts/eval_baseline.py     # regex baseline
-uv run python scripts/eval_llm.py          # LLM extractor (cached; about 10 minutes on the free tier)
+uv run python scripts/eval_llm.py          # LLM extractor and routing (cached; about 10 minutes on the free tier)
+uv run uvicorn invoice_extractor.api:app --reload   # API on http://127.0.0.1:8000/docs
 ```
+
+With Docker (Tesseract is installed inside the image):
+
+```bash
+docker build -t invoice-extractor .
+docker run --rm -p 8000:8000 --env-file .env invoice-extractor
+```
+
+In `.env`, write `GROQ_API_KEY=...` with no quotes and no spaces: Docker's `--env-file` keeps them as part of the value.
+
+## Engineering notes
+
+- The LLM and the OCR engine are injected into the API, so tests replace both and CI runs without Tesseract or a Groq key.
+- Retries happen in one place only (the Groq client's own retries are disabled), with exponential backoff for rate limits.
+- LLM responses are cached by a hash of the model name and the full prompt, so changing the prompt never reuses stale answers.
+- The evaluation scripts and their dataset library are dev-only dependencies and are left out of the production image.
 
 ## Limitations
 
 - Evaluated on the 100-receipt test split only; there is no separate development set, so further prompt tuning on these receipts would risk overfitting.
-- Only the total is scored so far; line items, subtotal and tax are extracted but not yet evaluated.
-- Free-tier rate limits (10 requests per minute) make a full evaluation take about 10 minutes.
+- Only the total is scored; line items, subtotal and tax are extracted but not yet evaluated. Item names are often garbled by OCR.
 - Evaluation numbers were measured with Tesseract on Windows; the Docker image uses the Debian Tesseract package, which produced different OCR text on at least one receipt (receipt 2: total read correctly in Docker, misread on Windows). Results should be re-measured inside the container.
+- The public demo has no authentication or rate limit: anyone with the link can use it, and heavy use would exhaust the shared Groq free-tier quota (10 requests per minute) and make the demo unavailable for others.
+- Free-tier rate limits make a full evaluation take about 10 minutes.
 
 ## Next steps
 
-- Arithmetic reconciliation (do the items add up to the total?) to route doubtful receipts to human review.
+- Re-run the evaluation inside the Docker image, so the reported numbers describe the deployed system.
+- A global rate limit on the public demo, returning HTTP 429 above the Groq quota.
 - A stronger OCR engine, the largest remaining lever.
+- Score line items, subtotal and tax, not just the total.
