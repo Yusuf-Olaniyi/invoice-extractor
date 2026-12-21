@@ -51,8 +51,7 @@ def test_misread_total_goes_to_review(client):
     resp = upload(client(Mock(return_value=LLM_JSON.replace('"total": "28,000"', '"total": "26,000"')),
                          ocr_text=OCR_TEXT.replace("28,000", "26,000")))
     assert resp.json()["decision"] == "review"
-        assert resp.json()["reasons"] == ["total does not match the receipt's own arithmetic"]
-
+    assert resp.json()["reasons"] == ["total does not match the receipt's own arithmetic"]
 
 def test_non_image_upload_is_422(client):
     llm = Mock()
