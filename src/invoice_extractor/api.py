@@ -7,6 +7,7 @@ from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, File, HTTPException, UploadFile
 from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel
+from fastapi.responses import RedirectResponse
 
 from ai_sprint_core.errors import PermanentLLMError, TransientLLMError
 from ai_sprint_core.providers import GroqChat
@@ -41,6 +42,10 @@ def get_ocr() -> Callable[[Image.Image], str]:
 @app.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok"}
+
+@app.get("/", include_in_schema=False)
+def root() -> RedirectResponse:
+    return RedirectResponse(url="/docs")
 
 
 @app.post("/extract", response_model=ExtractResponse)

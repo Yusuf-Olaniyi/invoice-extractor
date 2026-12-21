@@ -58,3 +58,8 @@ def test_non_image_upload_is_422(client):
     resp = upload(client(llm), content=b"not an image")
     assert resp.status_code == 422
     assert llm.call_count == 0
+
+def test_root_redirects_to_docs(client):
+    resp = client(Mock()).get("/", follow_redirects=False)
+    assert resp.status_code == 307
+    assert resp.headers["location"] == "/docs"
