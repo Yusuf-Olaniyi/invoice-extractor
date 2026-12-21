@@ -9,11 +9,13 @@ authors = [
 requires-python = ">=3.15"
 dependencies = [
     "ai-sprint-core",
-    "datasets>=5.2.0",
+    "fastapi>=0.168.1",
     "pillow>=13.0.0",
     "pydantic>=2.14.4",
     "pytesseract>=0.3.13",
     "python-dotenv>=1.2.4",
+    "python-multipart>=0.0.37",
+    "uvicorn>=0.57.0",
 ]
 
 [build-system]
@@ -25,5 +27,6 @@ ai-sprint-core = { git = "https://github.com/Yusuf-Olaniyi/ai-sprint-core" }
 
 [dependency-groups]
 dev = [
+    "datasets>=5.2.0",
     "pytest>=9.2.0",
 ]

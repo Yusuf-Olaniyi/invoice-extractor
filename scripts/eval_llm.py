@@ -10,7 +10,7 @@ from ai_sprint_core.errors import PermanentLLMError, TransientLLMError
 from ai_sprint_core.providers import GroqChat
 from invoice_extractor.cord import receipt_from_cord
 from invoice_extractor.llm_extract import ExtractionError, extract_receipt, response_format
-from invoice_extractor.reconcile import total_is_consistent
+from invoice_extractor.pipeline import route
 
 load_dotenv()
 MODEL = "qwen/qwen3.8-27b"
@@ -64,11 +64,14 @@ for i, row in enumerate(ds):
         print(f"  receipt {i}: FAILED ({type(e).__name__})")
         continue
 
-    grounded = not any(issue.startswith("total:") for issue in issues)
-    if receipt.total is not None and grounded and total_is_consistent(receipt):
+        # Same routing rule the API uses: what we evaluate is what we deploy
+    decision, _ = route(receipt, issues)
+    if decision == "auto_accept":
         auto += 1
         if receipt.total == gold.total:
             auto_correct += 1
+
+    grounded = not any(issue.startswith("total:") for issue in issues)
 
     if receipt.total is None:
         continue

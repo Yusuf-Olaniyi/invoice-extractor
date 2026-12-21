@@ -81,6 +81,7 @@ uv run python scripts/eval_llm.py          # LLM extractor (cached; about 10 min
 - Evaluated on the 100-receipt test split only; there is no separate development set, so further prompt tuning on these receipts would risk overfitting.
 - Only the total is scored so far; line items, subtotal and tax are extracted but not yet evaluated.
 - Free-tier rate limits (10 requests per minute) make a full evaluation take about 10 minutes.
+- Evaluation numbers were measured with Tesseract on Windows; the Docker image uses the Debian Tesseract package, which produced different OCR text on at least one receipt (receipt 2: total read correctly in Docker, misread on Windows). Results should be re-measured inside the container.
 
 ## Next steps
 
