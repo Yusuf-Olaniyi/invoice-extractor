@@ -12,6 +12,7 @@ dependencies = [
     "fastapi>=0.168.1",
     "pillow>=13.0.0",
     "pydantic>=2.14.4",
+    "pypdfium2>=5.15.2",
     "pytesseract>=0.3.13",
     "python-dotenv>=1.2.4",
     "python-multipart>=0.0.37",

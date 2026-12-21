@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Receipt extractor</title>
+<style>
+  :root { --ink:#1d2330; --muted:#5d6675; --line:#dfe3ea; --bg:#f6f7f9; --accent:#2f5bd3;
+          --ok-bg:#e3f4e8; --ok:#1f7a3d; --warn-bg:#fdf0dc; --warn:#9a5b00; --err-bg:#fbe5e5; --err:#a12b2b; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; color:var(--ink); background:var(--bg); }
+  main { max-width:1100px; margin:0 auto; padding:32px 20px 64px; }
+  h1 { font-size:24px; margin:0 0 4px; }
+  .sub { color:var(--muted); margin:0 0 24px; }
+  .card { background:#fff; border:1px solid var(--line); border-radius:10px; padding:20px; margin-bottom:20px; }
+  #drop { border:2px dashed var(--line); border-radius:10px; padding:28px; text-align:center; color:var(--muted); cursor:pointer; }
+  #drop.over { border-color:var(--accent); background:#eef2fd; }
+  #files { margin:12px 0 0; padding-left:20px; color:var(--muted); }
+  .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-top:16px; }
+  button { font:inherit; padding:8px 16px; border-radius:8px; border:1px solid var(--accent); background:var(--accent); color:#fff; cursor:pointer; }
+  button.secondary { background:#fff; color:var(--accent); }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  #status { color:var(--muted); }
+  .stats { display:flex; gap:24px; margin-bottom:12px; }
+  .stat b { display:block; font-size:22px; }
+  .stat span { color:var(--muted); font-size:13px; }
+  .table-wrap { overflow-x:auto; }
+  table { border-collapse:collapse; width:100%; font-size:14px; }
+  th, td { text-align:left; padding:8px 10px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--muted); font-weight:600; white-space:nowrap; }
+  th.num { text-align:right; }
+  td.num { text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }
+  .badge { display:inline-block; padding:2px 8px; border-radius:999px; font-size:12px; font-weight:600; white-space:nowrap; }
+  .auto { background:var(--ok-bg); color:var(--ok); }
+  .review { background:var(--warn-bg); color:var(--warn); }
+  .failed { background:var(--err-bg); color:var(--err); }
+  .reasons { color:var(--muted); font-size:13px; }
+  .note { color:var(--muted); font-size:13px; margin-top:12px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Receipt extractor</h1>
+  <p class="sub">Upload receipt photos or a scanned PDF. Each page is read, checked, and either auto-accepted or marked for review. Download the results as CSV.</p>
+
+  <section class="card">
+    <div id="drop" tabindex="0">Drop images or PDFs here, or click to choose files</div>
+    <input id="picker" type="file" accept="image/*,application/pdf" multiple hidden>
+    <ul id="files"></ul>
+    <div class="row">
+      <button id="run" disabled>Extract</button>
+      <button id="clear" class="secondary" disabled>Clear</button>
+      <span id="status"></span>
+    </div>
+    <p class="note">Runs on a free tier: the first request after a quiet period can take about a minute, and pages are processed about one every 7 seconds to stay within the AI provider's rate limit.</p>
+  </section>
+
+  <section class="card" id="results" hidden>
+    <div class="stats">
+      <div class="stat"><b id="n-pages">0</b><span>pages</span></div>
+      <div class="stat"><b id="n-auto">0</b><span>auto-accepted</span></div>
+      <div class="stat"><b id="n-review">0</b><span>need review</span></div>
+    </div>
+    <div class="row" style="margin:0 0 12px">
+      <button id="csv-receipts" class="secondary">Download receipts CSV</button>
+      <button id="csv-items" class="secondary">Download line items CSV</button>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr>
+          <th>File</th><th>Page</th><th>Decision</th><th class="num">Total</th><th class="num">Subtotal</th>
+          <th class="num">Tax</th><th class="num">Service</th><th class="num">Discount</th><th class="num">Items</th><th>Reasons</th>
+        </tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+
+<script>
+const drop = document.getElementById("drop");
+const picker = document.getElementById("picker");
+const fileList = document.getElementById("files");
+const runBtn = document.getElementById("run");
+const clearBtn = document.getElementById("clear");
+const statusEl = document.getElementById("status");
+let queued = [];   // files waiting to be processed
+let results = [];  // one entry per page: {file, page, decision, reasons, receipt, error}
+
+function setFiles(list) {
+  queued = queued.concat([...list]);
+  fileList.innerHTML = "";
+  for (const f of queued) {
+    const li = document.createElement("li");
+    li.textContent = `${f.name} (${(f.size / 1024).toFixed(0)} KB)`;
+    fileList.appendChild(li);
+  }
+  runBtn.disabled = clearBtn.disabled = queued.length === 0;
+}
+
+drop.addEventListener("click", () => picker.click());
+drop.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") picker.click(); });
+picker.addEventListener("change", () => { setFiles(picker.files); picker.value = ""; });
+drop.addEventListener("dragover", e => { e.preventDefault(); drop.classList.add("over"); });
+drop.addEventListener("dragleave", () => drop.classList.remove("over"));
+drop.addEventListener("drop", e => { e.preventDefault(); drop.classList.remove("over"); setFiles(e.dataTransfer.files); });
+
+clearBtn.addEventListener("click", () => {
+  queued = []; results = []; fileList.innerHTML = ""; statusEl.textContent = "";
+  document.getElementById("rows").innerHTML = "";
+  document.getElementById("results").hidden = true;
+  runBtn.disabled = clearBtn.disabled = true;
+});
+
+runBtn.addEventListener("click", async () => {
+  runBtn.disabled = clearBtn.disabled = true;
+  const files = queued; queued = []; fileList.innerHTML = "";
+  for (let i = 0; i < files.length; i++) {
+    statusEl.textContent = `Processing file ${i + 1} of ${files.length}: ${files[i].name}…`;
+    const body = new FormData();
+    body.append("file", files[i]);
+    try {
+      const resp = await fetch("/extract/file", { method: "POST", body });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(typeof data.detail === "string" ? data.detail : `HTTP ${resp.status}`);
+      for (const p of data.pages) results.push({ file: data.filename, ...p });
+    } catch (err) {
+      results.push({ file: files[i].name, page: "", decision: "review", reasons: [], receipt: null, error: String(err.message || err) });
+    }
+    render();
+  }
+  statusEl.textContent = `Done: ${files.length} file(s).`;
+  clearBtn.disabled = false;
+});
+
+function cell(text, cls) {
+  const td = document.createElement("td");
+  if (cls) td.className = cls;
+  td.textContent = text ?? "";
+  return td;
+}
+
+function render() {
+  const tbody = document.getElementById("rows");
+  tbody.innerHTML = "";
+  for (const r of results) {
+    const tr = document.createElement("tr");
+    const rc = r.receipt || {};
+    tr.appendChild(cell(r.file));
+    tr.appendChild(cell(r.page));
+    const badge = document.createElement("span");
+    badge.className = "badge " + (r.error ? "failed" : r.decision === "auto_accept" ? "auto" : "review");
+    badge.textContent = r.error ? "failed" : r.decision === "auto_accept" ? "auto-accepted" : "review";
+    const td = document.createElement("td"); td.appendChild(badge); tr.appendChild(td);
+    for (const k of ["total", "subtotal", "tax", "service", "discount"]) tr.appendChild(cell(rc[k], "num"));
+    tr.appendChild(cell(rc.items ? rc.items.length : "", "num"));
+    tr.appendChild(cell(r.error || r.reasons.join("; "), "reasons"));
+    tbody.appendChild(tr);
+  }
+  const auto = results.filter(r => !r.error && r.decision === "auto_accept").length;
+  document.getElementById("n-pages").textContent = results.length;
+  document.getElementById("n-auto").textContent = auto;
+  document.getElementById("n-review").textContent = results.length - auto;
+  document.getElementById("results").hidden = results.length === 0;
+}
+
+// --- CSV export ---------------------------------------------------------
+// Text that a spreadsheet would treat as a formula (=, +, @, -, tab, CR) is
+// prefixed with an apostrophe, so a receipt line such as "=HYPERLINK(...)"
+// can't run as a formula when the CSV is opened in Excel or Sheets.
+function safeText(v) {
+  const s = v == null ? "" : String(v);
+  return /^[=+\-@\t\r]/.test(s) ? "'" + s : s;
+}
+function csvField(v) {
+  const s = v == null ? "" : String(v);
+  return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+}
+function download(name, header, rows) {
+  const lines = [header, ...rows].map(r => r.map(csvField).join(","));
+  const blob = new Blob(["\ufeff" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+document.getElementById("csv-receipts").addEventListener("click", () => {
+  download("receipts.csv",
+    ["file", "page", "decision", "total", "subtotal", "tax", "service", "discount", "item_count", "reasons", "issues"],
+    results.map(r => {
+      const rc = r.receipt || {};
+      return [safeText(r.file), r.page, r.error ? "failed" : r.decision,
+              rc.total, rc.subtotal, rc.tax, rc.service, rc.discount,
+              rc.items ? rc.items.length : "",
+              safeText(r.error || r.reasons.join("; ")), safeText((r.issues || []).join("; "))];
+    }));
+});
+
+document.getElementById("csv-items").addEventListener("click", () => {
+  const rows = [];
+  for (const r of results) {
+    for (const it of (r.receipt && r.receipt.items) || []) {
+      rows.push([safeText(r.file), r.page, safeText(it.name), it.quantity, it.price, it.is_addon]);
+    }
+  }
+  download("line_items.csv", ["file", "page", "name", "quantity", "price", "is_addon"], rows);
+});
+</script>
+</body>
+</html>
