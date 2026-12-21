@@ -10,6 +10,7 @@ from ai_sprint_core.errors import PermanentLLMError, TransientLLMError
 from ai_sprint_core.providers import GroqChat
 from invoice_extractor.cord import receipt_from_cord
 from invoice_extractor.llm_extract import ExtractionError, extract_receipt, response_format
+from invoice_extractor.reconcile import total_is_consistent
 
 load_dotenv()
 MODEL = "qwen/qwen3.8-27b"
@@ -18,7 +19,6 @@ CACHE.mkdir(parents=True, exist_ok=True)
 chat = GroqChat(model=MODEL, response_format=response_format())
 MIN_INTERVAL = 6.5  # seconds: 10 requests/minute free-tier limit, plus a safety margin
 _last_call = 0.0
-
 
 def cached_chat(prompt: str) -> str:
     global _last_call
@@ -49,6 +49,7 @@ def cached_chat(prompt: str) -> str:
 
 ds = load_dataset("naver-clova-ix/cord-v2", split="test")
 labelled = returned = correct = grounded_correct = failed = 0
+auto = auto_correct = 0
 
 for i, row in enumerate(ds):
     gold, _ = receipt_from_cord(json.loads(row["ground_truth"])["gt_parse"])
@@ -62,12 +63,19 @@ for i, row in enumerate(ds):
         failed += 1
         print(f"  receipt {i}: FAILED ({type(e).__name__})")
         continue
+
+    grounded = not any(issue.startswith("total:") for issue in issues)
+    if receipt.total is not None and grounded and total_is_consistent(receipt):
+        auto += 1
+        if receipt.total == gold.total:
+            auto_correct += 1
+
     if receipt.total is None:
         continue
     returned += 1
     if receipt.total == gold.total:
         correct += 1
-        if not any(issue.startswith("total:") for issue in issues):
+        if grounded:
             grounded_correct += 1
     print(f"  receipt {i}: predicted {receipt.total}, gold {gold.total}")
 
@@ -77,3 +85,8 @@ print(f"LLM returned a total:           {returned} ({returned / labelled:.0%})")
 print(f"LLM total correct:              {correct} ({correct / labelled:.0%})")
 print(f"  of which grounded in OCR:     {grounded_correct}")
 print(f"precision (correct / returned): {correct / returned:.0%}" if returned else "precision: n/a")
+print(f"\nauto-accepted:                  {auto} ({auto / labelled:.0%} of receipts)")
+print(f"  of which correct:             {auto_correct}")
+print(f"precision of auto-accepted:     {auto_correct / auto:.0%}" if auto else "precision of auto-accepted: n/a")
+print(f"correct answers sent to review: {correct - auto_correct}")
+print(f"sent to review:                 {labelled - auto}")

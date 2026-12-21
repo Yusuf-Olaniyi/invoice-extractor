@@ -50,6 +50,20 @@ Tesseract settings compared on the ceiling metric (receipts where the labelled t
 
 Grayscale and upscaling both reduced the ceiling. Differences of a few receipts are small at this sample size.
 
+## Routing: auto-accept or human review
+
+A total is auto-accepted only if it is copied verbatim from the OCR text (grounding) and matches the receipt's own arithmetic within 1 rupiah: item sum, subtotal, or subtotal + tax + service − discount. Everything else goes to human review.
+
+| | Receipts |
+|---|---|
+| Auto-accepted | 12 of 95, all correct |
+| Correct LLM answers sent to review | 22 |
+| Sent to review | 83 |
+
+The arithmetic check passes 90 of 95 receipts when run on the gold labels. The 5 failures are shops rounding totals to the nearest 500 or 1,000, a tax missing from the labels, and receipts with too little information to check. A looser rule would rescue some of these but risks accepting wrong totals; it was left strict because a false alarm costs a few seconds of review, while a wrong accepted total costs money.
+
+With 12 auto-accepted receipts and no errors, the true error rate is not yet well measured (by the rule of three, it could plausibly be up to about 25%).
+
 ## Running it
 
 Requires Python 3.15, [uv](https://docs.astral.sh/uv/), Tesseract on your PATH, and a Groq API key in `.env` (see `.env.example`).
